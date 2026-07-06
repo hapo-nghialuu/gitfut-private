@@ -51,6 +51,10 @@ Six signals from a live GitHub profile, each mapped to a football stat — read 
 
 Your **overall** is the headline. Raw stats cap at **88** — the 90s are a legacy gate, earned with years and influence, so one heroic year won't crown you an Icon. Your **position** and **archetype** are read from your stat shape: a shooting spike scouts a poacher up top, a defending-and-passing lean scouts a deep playmaker.
 
+### 🔒 Ship in the shadows? Sign in.
+
+By default the scouts only see your public work. On **your own card page**, sign in with GitHub (or paste a classic PAT with `repo` scope) and your card is re-scouted with your **private repos and contributions** included — languages, commits, the lot. Session-only by design: your token lives in an encrypted cookie in *your* browser, is never stored on the server, and only ever enriches your own card. Public embeds and everyone else keep seeing the public version.
+
 Every card walks out in a finish:
 
 <div align="center">

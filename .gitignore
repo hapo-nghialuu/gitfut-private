@@ -50,3 +50,10 @@ next-env.d.ts
 design/
 scripts/
 docs/
+
+# CafeKit / Ecosystem
+specs/_shared/
+plans/
+!plans/templates/
+.cafekit-backup/
+.cafekit.lock

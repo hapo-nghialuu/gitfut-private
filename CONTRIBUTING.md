@@ -28,6 +28,15 @@ GITHUB_TOKEN=github_pat_xxx
 # Optional: scout counter + card cache. The app is fully functional without it,
 # and won't touch a remote Redis you can't reach — just leave it unset.
 REDIS_URL=redis://localhost:6379
+
+# Optional: "include private repos" sign-in (OAuth or pasted PAT on your own
+# card page). SESSION_SECRET encrypts the session cookie — rotating it signs
+# everyone out (sessions live only inside cookies, nothing is stored server-
+# side). The OAuth pair comes from a GitHub OAuth App whose callback URL is
+# {origin}/api/auth/callback. Without these, the sign-in UI simply no-ops.
+SESSION_SECRET=$(openssl rand -hex 32)
+GITHUB_OAUTH_CLIENT_ID=Iv1_xxx
+GITHUB_OAUTH_CLIENT_SECRET=xxx
 ```
 
 ## Before you open a PR
