@@ -5,20 +5,30 @@ import Link from "next/link";
 import Background from "@/components/Background";
 import { type GithubError } from "@/lib/github/client";
 import { scoutCard } from "@/lib/scout";
+import { readSession } from "@/lib/session";
 import { getRepoStars } from "@/lib/github/stars";
 import { pickFlag } from "@/lib/flagPriority";
 import { recordScout } from "@/lib/analytics";
 import type { Card } from "@/lib/scoring/types";
 import ScoutRoute from "./ScoutRoute";
+import AuthPanel from "@/components/AuthPanel";
 
 export const dynamic = "force-dynamic"; // per-user, token-gated, always fresh
 
 // Memoised per request so generateMetadata and the page share one scout. The
 // cross-request cache (and the tokenless sample fallback) live in lib/scout.
+// A signed-in user viewing THEIR OWN card is scouted with their session token
+// (private data included, uncached — see lib/scout). The login match is the
+// security gate: someone else's card never sees the token, and this page is
+// the only surface that reads the session at all — the PNG/JSON/OG routes stay
+// public by never receiving one.
 const loadCard = cache(
   async (username: string): Promise<{ card: Card } | { error: GithubError }> => {
     try {
-      return { card: await scoutCard(username) };
+      const session = await readSession();
+      const self =
+        session && session.login.toLowerCase() === username.trim().replace(/^@/, "").toLowerCase();
+      return { card: await scoutCard(username, self ? { userToken: session.token } : undefined) };
     } catch (e) {
       return { error: e as GithubError };
     }
@@ -78,7 +88,7 @@ export default async function Page({
   const { country: override } = await searchParams;
   // Stars feed the footer "Support the project" link; fetched alongside the
   // scout (its own 1h cache keeps it cheap) so the report matches the home page.
-  const [res, stars] = await Promise.all([loadCard(username), getRepoStars()]);
+  const [res, stars, session] = await Promise.all([loadCard(username), getRepoStars(), readSession()]);
   // Flag priority: a shared-link ?country= override wins, else the GitHub-derived
   // country. No IP/geo fallback — we never put the *viewer's* country on someone
   // else's card.
@@ -94,9 +104,25 @@ export default async function Page({
     <div className="relative min-h-screen overflow-x-hidden text-ink">
       <Background />
       {card ? (
-        <ScoutRoute card={card} stars={stars} canonicalCountry={canonicalCountry} />
+        <ScoutRoute
+          card={card}
+          stars={stars}
+          canonicalCountry={canonicalCountry}
+          sessionLogin={session?.login ?? null}
+        />
       ) : (
-        <NotScouted username={username} error={(res as { error: GithubError }).error} />
+        <>
+          <NotScouted username={username} error={(res as { error: GithubError }).error} />
+          {/* AuthPanel MUST also render on error pages — otherwise a server with
+              no GITHUB_TOKEN is a dead end (the server can't scout anyone until
+              the user signs in with their PAT). The "config"-error case is the
+              main offender; the "notfound"/"invalid" cases show it harmlessly. */}
+          <AuthPanel
+            sessionLogin={session?.login ?? null}
+            viewedLogin={username}
+            privateAccess={false}
+          />
+        </>
       )}
     </div>
   );

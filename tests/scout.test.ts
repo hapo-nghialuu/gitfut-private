@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const fetchProfile = vi.fn();
-vi.mock("@/lib/github/client", () => ({ fetchProfile: (u: string) => fetchProfile(u) }));
+vi.mock("@/lib/github/client", () => ({
+  fetchProfile: (u: string, now?: Date, userToken?: string) => fetchProfile(u, now, userToken),
+}));
 vi.mock("@/lib/github/signals", () => ({ signalsFromPayload: (p: unknown) => p }));
 vi.mock("@/lib/scoring/engine", () => ({ buildCard: (s: unknown) => s }));
 
@@ -99,5 +101,36 @@ describe("scoutCard single-flight", () => {
     fetchProfile.mockResolvedValueOnce(payload("torvalds"));
     await scoutCard("torvalds");
     expect(fetchProfile).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("scoutCard with a session user token (private self-scout)", () => {
+  it("threads the token to fetchProfile, tags the card, and bypasses Redis entirely", async () => {
+    fetchProfile.mockResolvedValueOnce(payload("torvalds"));
+    const card = await scoutCard("torvalds", { userToken: "gho_mine" });
+
+    expect(card).toMatchObject({ login: "torvalds", privateAccess: true });
+    expect(fetchProfile).toHaveBeenCalledWith("torvalds", expect.any(Date), "gho_mine");
+    // Private builds must never land in (or read from) the shared cache.
+    expect(store.size).toBe(0);
+  });
+
+  it("never serves a private build from a pre-existing public cache entry", async () => {
+    fetchProfile.mockResolvedValue(payload("torvalds"));
+    await scoutCard("torvalds"); // public build populates the cache
+    const card = await scoutCard("torvalds", { userToken: "gho_mine" });
+    // The cached public card would lack privateAccess — the token path refetches.
+    expect(fetchProfile).toHaveBeenCalledTimes(2);
+    expect(card.privateAccess).toBe(true);
+  });
+
+  it("leaves the public path untouched afterwards (no private data cached)", async () => {
+    fetchProfile.mockResolvedValue(payload("torvalds"));
+    await scoutCard("torvalds", { userToken: "gho_mine" });
+    expect(store.size).toBe(0);
+
+    const publicCard = await scoutCard("torvalds"); // fresh public build
+    expect(publicCard.privateAccess).toBeUndefined();
+    expect(fetchProfile).toHaveBeenLastCalledWith("torvalds", undefined, undefined);
   });
 });

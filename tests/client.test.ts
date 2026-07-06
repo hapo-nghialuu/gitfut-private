@@ -169,6 +169,54 @@ describe("fetchProfile token pool", () => {
   });
 });
 
+describe("fetchProfile with a session user token (private self-scout)", () => {
+  const USER_TOKEN = "gho_sessionToken";
+
+  it("uses the user token for every request and never touches the pool", async () => {
+    scriptFetch((_t, body) => okFor(body));
+    const payload = await fetchProfile(LOGIN, NOW, USER_TOKEN);
+
+    expect(payload.login).toBe(LOGIN);
+    expect(payload.includesPrivate).toBe(true);
+    expect(calls.length).toBe(2); // profile + one lifetime batch
+    for (const c of calls) expect(c.token).toBe(USER_TOKEN); // pool tokens untouched
+
+    await flush();
+    // A user token is not a pool member: no pool-health key may be written.
+    expect([...store.keys()].filter((k) => k.startsWith("gitfut:ghtoken:"))).toEqual([]);
+  });
+
+  it("drops the privacy pin for the private query, keeps it for the public one", async () => {
+    scriptFetch((_t, body) => okFor(body));
+    await fetchProfile(LOGIN, NOW, USER_TOKEN);
+    const privateProfile = calls.find((c) => c.body.includes("query Profile"))!;
+    expect(privateProfile.body).not.toContain("privacy: PUBLIC");
+
+    calls = [];
+    await fetchProfile(LOGIN, NOW);
+    const publicProfile = calls.find((c) => c.body.includes("query Profile"))!;
+    expect(publicProfile.body).toContain("privacy: PUBLIC");
+  });
+
+  it("a rate limit on the user token propagates — no pool failover, no benching", async () => {
+    const mock = scriptFetch(() => rateLimited());
+    await expect(fetchProfile(LOGIN, NOW, USER_TOKEN)).rejects.toMatchObject({ type: "ratelimit" });
+    // Falling back to a pool token would silently downgrade to public data.
+    expect(mock).toHaveBeenCalledTimes(1);
+    await flush();
+    expect([...store.keys()].filter((k) => k.startsWith("gitfut:ghtoken:"))).toEqual([]);
+  });
+
+  it("works with no pool configured at all", async () => {
+    vi.stubEnv("GITHUB_TOKENS", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+    scriptFetch((_t, body) => okFor(body));
+    const payload = await fetchProfile(LOGIN, NOW, USER_TOKEN);
+    expect(payload.login).toBe(LOGIN);
+    for (const c of calls) expect(c.token).toBe(USER_TOKEN);
+  });
+});
+
 describe("fetchProfile username validation", () => {
   it("accepts legacy usernames with a trailing hyphen (real GitHub accounts)", async () => {
     scriptFetch((_t, body) => okFor(body));

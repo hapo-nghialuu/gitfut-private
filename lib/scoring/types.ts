@@ -102,5 +102,9 @@ export interface Card {
   // Set only for gitfut founders — their bespoke card art/accent + hint metadata.
   // Optional so every other card (and previously serialized ones) stay valid.
   founder?: FounderMeta;
+  // True when this build was scouted with the viewer's own session token, so
+  // private repos/contributions are included. Never true for cached/public
+  // builds; optional so previously serialized cards stay valid.
+  privateAccess?: boolean;
   report: Report;
 }

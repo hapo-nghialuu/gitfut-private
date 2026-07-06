@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import ResultView from "@/components/ResultView";
+import AuthPanel from "@/components/AuthPanel";
 import { writeCardCache } from "@/hooks/useScout";
 import type { Card } from "@/lib/scoring/types";
 
@@ -15,10 +16,12 @@ export default function ScoutRoute({
   card: initial,
   stars,
   canonicalCountry,
+  sessionLogin,
 }: {
   card: Card;
   stars: number | null;
   canonicalCountry: string;
+  sessionLogin: string | null;
 }) {
   const router = useRouter();
   const [card, setCard] = useState(initial);
@@ -34,13 +37,18 @@ export default function ScoutRoute({
   };
 
   return (
-    <ResultView
-      key={card.login}
-      card={card}
-      onBack={() => router.push("/")}
-      onCountryChange={onCountryChange}
-      stars={stars}
-      canonicalCountry={canonicalCountry}
-    />
+    <>
+      <ResultView
+        key={card.login}
+        card={card}
+        onBack={() => router.push("/")}
+        onCountryChange={onCountryChange}
+        stars={stars}
+        canonicalCountry={canonicalCountry}
+      />
+      {/* Sibling of ResultView (not inside its captureRef), so the auth pill and
+          the private-access badge never leak into downloaded/shared card images. */}
+      <AuthPanel sessionLogin={sessionLogin} viewedLogin={card.login} privateAccess={!!card.privateAccess} />
+    </>
   );
 }

@@ -69,8 +69,20 @@ async function buildFresh(username: string, login: string): Promise<Card> {
 // Username -> Card, Redis-cached. Throws the same GithubError as fetchProfile
 // when the scout fails, so callers keep mapping it to a 404 page / error status /
 // null OG exactly as before.
-export async function scoutCard(username: string): Promise<Card> {
+//
+// `opts.userToken` is a signed-in user's own token (self-scout with private
+// data). That path bypasses BOTH cache layers on purpose: a private-enhanced
+// card must never land in the shared Redis key a public viewer reads, and the
+// single-flight map must never hand a private build to a concurrent public
+// scout of the same login. It stays fully live — one GitHub fetch per view,
+// on the user's own 5k/hr quota.
+export async function scoutCard(username: string, opts?: { userToken?: string }): Promise<Card> {
   const login = normalizeLogin(username);
+
+  if (opts?.userToken) {
+    const card = buildCard(signalsFromPayload(await fetchProfile(username, new Date(), opts.userToken)));
+    return { ...card, privateAccess: true };
+  }
 
   // Tokenless demo: serve the in-memory sample cards by login so the home-fan
   // samples resolve (and the app stays explorable) without a GitHub token. They

@@ -48,6 +48,10 @@ export interface RawPayload {
   recentRestricted: number; // last-year private contributions (count only)
   recentActiveDays: number;
   lifetimeContributions: number; // all years, all types, incl. private
+  // True when the scout ran on the user's own token (session auth): repos then
+  // include private ones and the contribution totals carry the real private
+  // breakdown instead of the restricted lump.
+  includesPrivate: boolean;
 }
 
 const ENDPOINT = "https://api.github.com/graphql";
@@ -109,7 +113,9 @@ interface YearContrib {
 // POSTs a query, retrying transient failures. Terminal failures (bad token,
 // not found, rate limit) throw a GithubError; success returns the user node.
 // Every response's rate-limit headers feed the token-health record; a limited
-// response additionally benches the token so failover skips it.
+// response additionally benches the token so failover skips it. Session user
+// tokens ride through as idx -1 — they're not pool members, so their headers
+// must never write pool-health keys or bench a pool slot.
 async function gql<T>(query: string, login: string, tok: PoolToken, retries = 1): Promise<{ user: T | null }> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     let res: Response;
@@ -133,11 +139,11 @@ async function gql<T>(query: string, login: string, tok: PoolToken, retries = 1)
       clearTimeout(timer);
     }
 
-    recordTokenHealth(tok.idx, res.headers); // fire-and-forget, never blocks
+    if (tok.idx >= 0) recordTokenHealth(tok.idx, res.headers); // fire-and-forget, never blocks
 
     if (res.status === 401) return fail("config", "GitHub token is invalid or expired.");
     if (res.status === 403 || res.status === 429) {
-      benchToken(tok.idx, res.headers);
+      if (tok.idx >= 0) benchToken(tok.idx, res.headers);
       return fail("ratelimit", "GitHub rate limit hit. Try again shortly.");
     }
     if (res.status >= 500) {
@@ -164,7 +170,7 @@ async function gql<T>(query: string, login: string, tok: PoolToken, retries = 1)
     // with code "graphql_rate_limit"). Match all so an exhausted quota reports as a
     // rate limit rather than falling through to a misleading "no user found".
     if (body.errors?.some((e) => e.type === "RATE_LIMITED" || e.type === "RATE_LIMIT")) {
-      benchToken(tok.idx, res.headers);
+      if (tok.idx >= 0) benchToken(tok.idx, res.headers);
       return fail("ratelimit", "GitHub rate limit hit. Try again shortly.");
     }
     return { user: body.data?.user ?? null };
@@ -172,7 +178,16 @@ async function gql<T>(query: string, login: string, tok: PoolToken, retries = 1)
   return fail("network", "GitHub request failed."); // unreachable; satisfies the type checker
 }
 
-function profileQuery(): string {
+// The public query pins `privacy: PUBLIC` explicitly: a pool token scouting its
+// own account would otherwise see its private repos, and that build lands in
+// the shared Redis cache. The private variant (session self-scout) drops the
+// pin so the user's own token returns private repos too.
+// `ownerAffiliations: [OWNER, ORGANIZATION_MEMBER]` covers personal + org repos
+// (a user's contribution in an org they only belong to is still part of their
+// GitHub life). Forks ARE included — the user's "writing" is the work, the
+// fork-ness doesn't dilute it (stars earned on a fork still take effort to land).
+function profileQuery(includePrivate = false): string {
+  const privacy = includePrivate ? "" : "privacy: PUBLIC, ";
   return `
     query Profile($login: String!) {
       user(login: $login) {
@@ -182,7 +197,7 @@ function profileQuery(): string {
         location
         createdAt
         followers { totalCount }
-        repositories(ownerAffiliations: OWNER, isFork: false, first: 100, orderBy: { field: STARGAZERS, direction: DESC }) {
+        repositories(${privacy}ownerAffiliations: [OWNER, ORGANIZATION_MEMBER], first: 100, orderBy: { field: STARGAZERS, direction: DESC }) {
           totalCount
           nodes { stargazerCount primaryLanguage { name } createdAt pushedAt }
         }
@@ -260,38 +275,47 @@ async function fetchLifetime(
   return sums.reduce((a, b) => a + b, 0);
 }
 
-export async function fetchProfile(username: string, now = new Date()): Promise<RawPayload> {
+// `userToken` is a session user's own token (self-scout): it bypasses the pool
+// entirely — no hash-shard, no health recording, and no failover, because
+// falling back to a pool token would silently downgrade the scout to
+// public-only data. Its rate-limit error propagates instead.
+export async function fetchProfile(username: string, now = new Date(), userToken?: string): Promise<RawPayload> {
   const login = username.trim().replace(/^@/, "");
   if (!VALID.test(login)) return fail("invalid", "That doesn't look like a GitHub username.");
 
-  const pool = tokenPool();
-  if (!pool.length) return fail("config", "Server is missing a GitHub token.");
-
-  // One token per scout (hash-sharded on the login), threaded through every
-  // query below so a user's profile + lifetime batches never straddle tokens.
-  let tok = pickToken(login, pool) as PoolToken;
+  const includePrivate = Boolean(userToken);
+  const pool = userToken ? [] : tokenPool();
+  let tok: PoolToken;
+  if (userToken) {
+    tok = { token: userToken, idx: -1 }; // idx -1 = not a pool member (see gql)
+  } else {
+    if (!pool.length) return fail("config", "Server is missing a GitHub token.");
+    // One token per scout (hash-sharded on the login), threaded through every
+    // query below so a user's profile + lifetime batches never straddle tokens.
+    tok = pickToken(login, pool) as PoolToken;
+  }
 
   let user: UserNode | null;
   try {
-    ({ user } = await gql<UserNode>(profileQuery(), login, tok));
+    ({ user } = await gql<UserNode>(profileQuery(includePrivate), login, tok));
   } catch (e) {
     // Only a rate limit is cured by another token (a timeout or 5xx would just
     // fail again) — retry once on the healthiest token, if the pool has one.
-    if ((e as GithubError).type !== "ratelimit" || pool.length < 2) throw e;
+    if (includePrivate || (e as GithubError).type !== "ratelimit" || pool.length < 2) throw e;
     const fallback = await pickFailover(tok.idx, pool);
     if (!fallback) throw e; // every other token is benched too
     tok = fallback;
-    ({ user } = await gql<UserNode>(profileQuery(), login, tok));
+    ({ user } = await gql<UserNode>(profileQuery(includePrivate), login, tok));
   }
   if (!user) return fail("notfound", "No GitHub user by that name.");
 
   const createdYear = new Date(user.createdAt).getUTCFullYear();
   const lifetimeContributions = await fetchLifetime(login, tok, createdYear, now.getUTCFullYear(), now.toISOString());
 
-  return normalize(user, lifetimeContributions);
+  return normalize(user, lifetimeContributions, includePrivate);
 }
 
-function normalize(user: UserNode, lifetimeContributions: number): RawPayload {
+function normalize(user: UserNode, lifetimeContributions: number, includesPrivate: boolean): RawPayload {
   const repos: RawRepo[] = user.repositories.nodes.map((n) => ({
     stars: n.stargazerCount ?? 0,
     language: n.primaryLanguage?.name ?? null,
@@ -320,5 +344,6 @@ function normalize(user: UserNode, lifetimeContributions: number): RawPayload {
     recentRestricted: user.recent.restrictedContributionsCount,
     recentActiveDays,
     lifetimeContributions,
+    includesPrivate,
   };
 }
