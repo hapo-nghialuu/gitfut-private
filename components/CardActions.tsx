@@ -14,6 +14,35 @@ import { resolveResultTheme } from "./finishTheme";
 const RENDER_OPTS = { pixelRatio: 3, cacheBust: true } as const;
 const STORY_RENDER_OPTS = { pixelRatio: 1, cacheBust: true } as const;
 
+// html-to-image occasionally throws "Failed to construct 'URL': Invalid base URL"
+// when an asset's href resolves empty (e.g. an SVG <use> with no current page).
+// We retry once without cacheBust — which is the path most often linked to that
+// error — before bubbling. If it still fails, the caller logs it for the user.
+async function safeToBlob(node: HTMLElement, opts: object): Promise<Blob> {
+  try {
+    const blob = await toBlob(node, opts);
+    if (blob) return blob;
+  } catch (e) {
+    if (e instanceof Error && /Invalid base URL/i.test(e.message)) {
+      const retry = await toBlob(node, { ...opts, cacheBust: false });
+      if (retry) return retry;
+    }
+    throw e;
+  }
+  throw new Error("render returned no image");
+}
+
+async function safeToPng(node: HTMLElement, opts: object): Promise<string> {
+  try {
+    return await toPng(node, opts);
+  } catch (e) {
+    if (e instanceof Error && /Invalid base URL/i.test(e.message)) {
+      return await toPng(node, { ...opts, cacheBust: false });
+    }
+    throw e;
+  }
+}
+
 function XLogo({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
@@ -50,7 +79,7 @@ const EXPORTS: ExportAction[] = [
     run: async (node, card) => {
       // renderCardImage awaits fonts and captures an off-screen clone that
       // carries the gitfut.com signature (hidden on the live card).
-      const url = await renderCardImage(node, (n) => toPng(n, RENDER_OPTS));
+      const url = await renderCardImage(node, (n) => safeToPng(n, RENDER_OPTS));
       const a = document.createElement("a");
       a.download = `${card.login}-gitfut.png`;
       a.href = url;
@@ -71,11 +100,7 @@ const EXPORTS: ExportAction[] = [
         new ClipboardItem({
           "image/png": renderCardImage(
             node,
-            async (n) => {
-              const blob = await toBlob(n, RENDER_OPTS);
-              if (!blob) throw new Error("render returned no image");
-              return blob;
-            },
+            (n) => safeToBlob(n, RENDER_OPTS),
             { transparent: true },
           ),
         }),
@@ -168,7 +193,7 @@ export default function CardActions({
     const payload = nativeSharePayload(shareCard);
     try {
       if (node && "canShare" in navigator) {
-        const blob = await renderCardImage(node, (n) => toBlob(n, RENDER_OPTS));
+        const blob = await renderCardImage(node, (n) => safeToBlob(n, RENDER_OPTS));
         if (blob) {
           const file = new File([blob], `${card.login}-gitfut.png`, { type: "image/png" });
           if (navigator.canShare?.({ files: [file] })) {
@@ -193,11 +218,7 @@ export default function CardActions({
     setBusy("story");
     setError(null);
     try {
-      const blob = await renderCardImage(node, async (n) => {
-        const b = await toBlob(n, STORY_RENDER_OPTS);
-        if (!b) throw new Error("render returned no image");
-        return b;
-      });
+      const blob = await renderCardImage(node, (n) => safeToBlob(n, STORY_RENDER_OPTS));
       const file = new File([blob], `${card.login}-gitfut-story.png`, { type: "image/png" });
 
       // On mobile, the share sheet is the one-tap route into IG Stories. On

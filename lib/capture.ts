@@ -16,6 +16,34 @@ export const SIGNATURE_CLASS = "gitfut-capturing";
 const nextFrame = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+// html-to-image resolves relative asset URLs with `new URL(path, baseURI)`.
+// When the page lacks a <base href>, baseURI is the document's own URL — usually
+// fine on production but breaks on localhost where some icons/SVG href resolve
+// to the empty string. Injecting a <base> for the duration of the capture makes
+// resolution deterministic; we restore the previous value (or remove our tag)
+// on the way out so it never leaks into the live DOM.
+function ensureBase(): { restore: () => void } {
+  const prev = document.querySelector('head base') as HTMLBaseElement | null;
+  const restore = () => {
+    if (prev && document.head.contains(prev)) {
+      prev.setAttribute("href", prev.dataset.__gitfutPrevHref ?? "");
+      delete prev.dataset.__gitfutPrevHref;
+    } else {
+      document.querySelectorAll('head base[data-gitfut-capture="1"]').forEach((n) => n.remove());
+    }
+  };
+  if (prev) {
+    prev.dataset.__gitfutPrevHref = prev.getAttribute("href") ?? "";
+    prev.setAttribute("href", window.location.origin + "/");
+  } else {
+    const base = document.createElement("base");
+    base.setAttribute("href", window.location.origin + "/");
+    base.dataset.gitfutCapture = "1";
+    document.head.prepend(base);
+  }
+  return { restore };
+}
+
 export async function renderCardImage<T>(
   node: HTMLElement,
   capture: (target: HTMLElement) => Promise<T>,
@@ -47,6 +75,8 @@ export async function renderCardImage<T>(
   holder.appendChild(clone);
   document.body.appendChild(holder);
 
+  const { restore } = ensureBase();
+
   try {
     await document.fonts.ready; // local FUT fonts must embed before capture
     // Wait for the clone's images to decode + let the browser paint, so the
@@ -60,6 +90,7 @@ export async function renderCardImage<T>(
     await nextFrame();
     return await capture(clone);
   } finally {
+    restore();
     holder.remove();
   }
 }
